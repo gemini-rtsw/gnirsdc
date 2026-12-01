@@ -2,3 +2,6 @@
 	path = gemini-rtsw-ci
 	url = https://github.com/gemini-rtsw/gemini-rtsw-ci.git
 	branch = main
+[submodule "gnirsdc-config"]
+	path = gnirsdc-config
+	url = https://github.com/gemini-rtsw/gnirsdc-config.git

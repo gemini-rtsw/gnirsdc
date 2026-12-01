@@ -27,6 +27,18 @@
 %{error:tools/linux-build/build.conf not readable -- rpmbuild must run from the repository root}
 %endif
 
+# CONFIG SUB-REPO. The WCS files DC2 loads from %%{dc2}/data
+# (initWcsCad.c: data/gnirs_<port>_<camera>.wcs, data/aognirs_*.wcs) are the
+# only files operations edit there. They and their dated backups live in
+# github.com/gemini-rtsw/gnirsdc-config, checked out at gnirsdc-config/. They
+# are NOT owned by gnirsdc-2-vme: defaults go to data.dist/, %%posttrans copies
+# one into data/ only where data/ has none, and data/ becomes a git work tree
+# of gnirsdc-config on first install. An install or upgrade never overwrites
+# a WCS file. Same pattern as gnirscc and gmoscc.
+# History source for the shipped repo (the source tarball has no .git):
+%{!?cfgrepo:%global cfgrepo %(pwd)/gnirsdc-config}
+%global cfgremote git@github.com:gemini-rtsw/gnirsdc-config.git
+
 %define git_hash %(if [ -n "$GIT_HASH" ]; then echo "$GIT_HASH"; else git rev-parse --short HEAD 2>/dev/null || echo nogit; fi)
 
 Name:           gnirsdc
@@ -50,6 +62,8 @@ BuildRequires:  gem5-deplibs = 2026.10.08-1%{?dist}
 # DC2's state-notation compiler (tools/linux-build/snc-1.9.2).
 BuildRequires:  make, gcc, perl, tcsh, sed, file, findutils, diffutils
 BuildRequires:  glibc-devel(x86-32)
+# The config sub-repo is shipped as a shallow git clone (see %%build).
+BuildRequires:  git, tar, gzip
 
 %description
 GNIRS detector controller software for its two VME crates. This source
@@ -75,7 +89,8 @@ Requires:       gem5-deplibs
 The GNIRS DC EPICS IOC that DC2 loads at boot: objects, generated startup and
 local scripts, databases and display files, the transputer network files
 (tpSource), installed under %{dc2}; and DC2's frozen vxWorks 5.2 kernel under
-/gemini/gnirs/vw/mv162.
+/gemini/gnirs/vw/mv162. The WCS files are seeded from gnirsdc-config and
+never overwritten; data/ is a git work tree of gnirsdc-config.
 
 %package devel
 Summary:        Build environment for gnirsdc development images
@@ -98,6 +113,27 @@ make -C ppc
 make
 ./tools/linux-build/check-build.sh
 
+# Config sub-repo: a shallow clone at the pinned submodule commit, on main,
+# tracking origin/main (as gnirscc and gmoscc ship theirs). CI checks out
+# submodules at depth 1; on a host that reaches GitHub, git fetch --unshallow
+# gets the rest of the history.
+[ -f gnirsdc-config/gnirs_1_long.wcs ] || { echo "ERROR: gnirsdc-config/ is empty -- git submodule update --init" >&2; exit 1; }
+pin=$(git -c safe.directory='*' -C "%{cfgrepo}" rev-parse HEAD)
+rm -rf config-repo
+git -c safe.directory='*' clone -q --depth 1 --no-local "file://%{cfgrepo}" config-repo
+git -C config-repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C config-repo checkout -q -B main
+git -C config-repo update-ref refs/remotes/origin/main HEAD
+git -C config-repo branch -q --set-upstream-to=origin/main main
+git -C config-repo remote set-url origin %{cfgremote}
+git -C config-repo config core.sharedRepository world
+[ "$(git -C config-repo rev-parse HEAD)" = "$pin" ] || { echo "ERROR: config-repo is not at the submodule pin $pin" >&2; exit 1; }
+# The source tarball (gemini-rtsw-ci build_rpm.sh: find -name '.git*' -prune)
+# drops .gitignore, so compare without it; the shipped repo still has it.
+diff -r -x .git -x .gitignore config-repo gnirsdc-config || { echo "ERROR: gnirsdc-config files differ from commit $pin" >&2; exit 1; }
+[ -f config-repo/.gitignore ] || { echo "ERROR: config-repo lost .gitignore" >&2; exit 1; }
+tar -C config-repo -czf config-repo.tar.gz .
+
 %install
 rm -rf $RPM_BUILD_ROOT
 
@@ -116,10 +152,104 @@ mkdir -p $D/bin/mv162
 # per-crate leftovers that cd into the build directory.
 cp -a bin/mv162/*.o bin/mv162/startup bin/mv162/local $D/bin/mv162/
 cp -a data tpSource RELEASE.NOTES $D/
+# WCS files leave the payload. Every one in data/ must exist in
+# gnirsdc-config, or a fresh install would have nothing to seed it from; the
+# default shipped in data.dist/ is gnirsdc-config's (production's) copy.
+mkdir -p $D/data.dist
+for f in $D/data/*.wcs; do
+    n=$(basename "$f")
+    [ -f "gnirsdc-config/$n" ] || { echo "ERROR: $n is in data/ but not in gnirsdc-config" >&2; exit 1; }
+    rm -f "$f"
+    cp -p "gnirsdc-config/$n" "$D/data.dist/$n"
+done
+[ -n "$(ls $D/data.dist)" ] || { echo "ERROR: no WCS files found for data.dist" >&2; exit 1; }
+install -Dpm 0644 config-repo.tar.gz $RPM_BUILD_ROOT%{_datadir}/gnirsdc-2-vme/config-repo.tar.gz
 
 K=$RPM_BUILD_ROOT/gemini/gnirs/vw/mv162
 mkdir -p $K
 cp -p kernel/mv162/vxWorks kernel/mv162/vxWorks.sym $K/
+
+%pretrans -n gnirsdc-2-vme
+# Up to 1.13-1.git18dad4e gnirsdc-2-vme OWNED data/*.wcs. On the upgrade that
+# stops owning them, rpm installs the new package and then erases the old
+# one's files that nothing owns any more -- i.e. deletes the live WCS files,
+# after %%post and before %%posttrans. Stash them here so %%posttrans can put
+# them back. An existing stash (interrupted earlier run) is kept: it may hold
+# the only copy. Never fails the transaction.
+d=%{dc2}/data
+s=%{dc2}/.tuned-stash
+if [ -d "$d" ]; then
+    mkdir -p "$s" 2>/dev/null && \
+    for f in "$d"/*.wcs; do
+        [ -f "$f" ] || continue
+        [ -e "$s/$(basename "$f")" ] || cp -p "$f" "$s/" || :
+    done
+fi
+exit 0
+
+%post -n gnirsdc-2-vme
+# data/ is root's and git refuses repos owned by someone else; allow this one.
+# Only if git is installed: the package does not require it.
+if command -v git >/dev/null 2>&1; then
+    git config --system --get-all safe.directory 2>/dev/null | grep -qx '%{dc2}/data' || \
+        git config --system --add safe.directory '%{dc2}/data' || :
+fi
+:
+
+%posttrans -n gnirsdc-2-vme
+# Runs after the old package's files were erased. Strictly additive: an
+# existing file in data/ is never touched. Never fails the install.
+d=%{dc2}/data
+s=%{dc2}/.tuned-stash
+# 1. Put back live WCS files the owned->unowned upgrade deleted.
+if [ -d "$s" ]; then
+    ok=1
+    for f in "$s"/*; do
+        [ -f "$f" ] || continue
+        n=$(basename "$f")
+        [ -e "$d/$n" ] || cp -p "$f" "$d/$n" || ok=0
+    done
+    if [ $ok = 1 ]; then rm -rf "$s"; else
+        echo "gnirsdc-2-vme: WARNING: could not restore all WCS files; copies kept in $s" >&2; fi
+fi
+# 2. Seed defaults only where data/ still has none (fresh install).
+for f in %{dc2}/data.dist/*; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f")
+    [ -e "$d/$n" ] || cp -p "$f" "$d/$n" || :
+done
+# 2b. WCS files are edited in place by operations from their own accounts
+#     (and from the consoles, as the crates' NFS user). Mode only; content is
+#     never touched. Every install, so files restored from the stash (root
+#     0644 under the old package) get it too.
+for f in %{dc2}/data.dist/*; do
+    [ -f "$f" ] || continue
+    [ -f "$d/$(basename "$f")" ] && chmod 0666 "$d/$(basename "$f")" || :
+done
+# 3. First install only: make data/ a git work tree of gnirsdc-config. Repo
+#    files missing from data/ (dated backups) are copied in; .git goes in
+#    last, so a half-done run leaves none and the next install retries.
+tb=%{_datadir}/gnirsdc-2-vme/config-repo.tar.gz
+if [ -d "$d" ] && [ ! -e "$d/.git" ] && [ -r "$tb" ]; then
+    t=$(mktemp -d "%{dc2}/.config-repo.XXXXXX" 2>/dev/null) || t=
+    if [ -n "$t" ] && [ -d "$t" ] && tar -xzf "$tb" -C "$t" --no-same-owner; then
+        (cd "$t" && find . -path ./.git -prune -o -type f -print) | while IFS= read -r f; do
+            f=${f#./}
+            if [ ! -e "$d/$f" ] && [ ! -L "$d/$f" ]; then
+                mkdir -p "$(dirname "$d/$f")" && cp -p "$t/$f" "$d/$f"
+            fi
+        done
+        if chmod -R a+rwX "$t/.git" && mv "$t/.git" "$d/.git"; then
+            echo "gnirsdc-2-vme: $d is now a git work tree of gnirsdc-config (git status there)" >&2
+        else
+            echo "gnirsdc-2-vme: WARNING: could not set up $d/.git; the IOC files are unaffected" >&2
+        fi
+    else
+        echo "gnirsdc-2-vme: WARNING: could not unpack $tb; the IOC files are unaffected" >&2
+    fi
+    [ -n "$t" ] && rm -rf "$t"
+fi
+exit 0
 
 %files -n gnirsdc-1-vme
 %defattr(-,root,root,-)
@@ -127,12 +257,28 @@ cp -p kernel/mv162/vxWorks kernel/mv162/vxWorks.sym $K/
 
 %files -n gnirsdc-2-vme
 %defattr(-,root,root,-)
-%{dc2}
+%dir %{dc2}
+%{dc2}/RELEASE.NOTES
+%{dc2}/bin
+%{dc2}/tpSource
+%{dc2}/data.dist
+# Operations edit the WCS files from their own accounts and keep dated
+# backups beside them, so data/ itself must be writable by anyone.
+%dir %attr(0777,root,root) %{dc2}/data
+%{dc2}/data/*
+%dir %{_datadir}/gnirsdc-2-vme
+%{_datadir}/gnirsdc-2-vme/config-repo.tar.gz
 /gemini/gnirs/vw/mv162
 
 %files devel
 
 %changelog
+* Tue Dec 01 2026 Hawi Stecher <hawi.stecher@noirlab.edu> - 1.13-1
+- gnirsdc-2-vme: WCS files come from the gnirsdc-config sub-repo; seeded
+  into data/ only if missing, never overwritten, mode 0666; data/ 0777 and a
+  git work tree of gnirsdc-config. %%pretrans/%%posttrans keep the live WCS
+  files across the upgrade from the release that owned them.
+
 * Fri Oct 23 2026 Hawi Stecher <hawi.stecher@noirlab.edu> - 1.13-1
 - Initial RPM packaging via the Linux cross-builds (REL-5058). DC1 is
   production's DC/V1-10/ppc plus the GNFR-75615 DhsConnect fix; DC2 is
