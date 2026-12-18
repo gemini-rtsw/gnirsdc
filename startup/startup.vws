@@ -20,6 +20,12 @@ hostAdd ("ngnirsdc1", "10.2.2.83")
 # socket functions
 ld < $(version)/bin/$(arch)/sockutil.o
 
+# GNFR-75743 (Mickey hang): the console ignores XON/XOFF arriving on its
+# serial line, through the tty protocol hook, and counts them. "conFlowShow"
+# prints the counters and the last bytes received.
+ld < $(version)/bin/$(arch)/conFlowHook.o
+conFlowHookInstall
+
 # Load EPICS core and record stuff
 ld < /gemini/external/GEM5/base/bin/mv167/iocCore
 ld < /gemini/external/GEM5/base/bin/mv167/drvSup
@@ -156,13 +162,6 @@ dbpf "nirsg:dc:wcsoverride", "0"
 #gemLog related settings
 gemSetUseiocLog(0)
 gemSetLogLevel(7)
-
-# GNFR-75743: console ignores Ctrl-S/Ctrl-Q (OPT_TERMINAL 0x7f minus
-# OPT_TANDEM 0x04 = 0x7b). An XOFF from the terminal server with no XON
-# froze the console and every task printing to it (Mickey hang). Re-applied
-# every 10 s because the shell resets OPT_TERMINAL when it (re)starts.
-# Check: "ioctl consoleFd,19" should print 0x7b.
-period 10, ioctl, consoleFd, 3, 0x7b
 
 # Start the dcSetup sequencer
 seq &dcSetup, "dctop=nirsg:dc"
