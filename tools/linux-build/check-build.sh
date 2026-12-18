@@ -27,7 +27,7 @@ done
 B2=bin/mv162
 for o in sockutil globals epicsGlobals cicsLib cicsLib2 getTime bc350time \
          HKVars omega b014Driver vxddldnet devAoWFireMessage WFMsgUtilities \
-         download eprpc gemLogMsg cadTasks gnDQSocket healthChk; do
+         download eprpc gemLogMsg cadTasks gnDQSocket healthChk conFlowHook; do
     [ -f "$B2/$o.o" ] || fail "$B2/$o.o was not built"
 done
 for f in data/default.dctsdr data/nirsTop.db data/nirsSadTop.db \

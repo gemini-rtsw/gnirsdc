@@ -20,6 +20,12 @@ hostAdd ("ngnirsdc1", "10.2.2.83")
 # socket functions
 ld < $(version)/bin/$(arch)/sockutil.o
 
+# GNFR-75743 (Mickey hang): the console ignores XON/XOFF arriving on its
+# serial line, through the tty protocol hook, and counts them. "conFlowShow"
+# prints the counters and the last bytes received.
+ld < $(version)/bin/$(arch)/conFlowHook.o
+conFlowHookInstall
+
 # Load EPICS core and record stuff
 ld < /gemini/external/GEM5/base/bin/mv167/iocCore
 ld < /gemini/external/GEM5/base/bin/mv167/drvSup
