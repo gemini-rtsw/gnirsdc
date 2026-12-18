@@ -157,6 +157,13 @@ dbpf "nirsg:dc:wcsoverride", "0"
 gemSetUseiocLog(0)
 gemSetLogLevel(7)
 
+# GNFR-75743: console ignores Ctrl-S/Ctrl-Q (OPT_TERMINAL 0x7f minus
+# OPT_TANDEM 0x04 = 0x7b). An XOFF from the terminal server with no XON
+# froze the console and every task printing to it (Mickey hang). Re-applied
+# every 10 s because the shell resets OPT_TERMINAL when it (re)starts.
+# Check: "ioctl consoleFd,19" should print 0x7b.
+period 10, ioctl, consoleFd, 3, 0x7b
+
 # Start the dcSetup sequencer
 seq &dcSetup, "dctop=nirsg:dc"
 
