@@ -1,4 +1,4 @@
-DIRS = b014Drv ucdl wfire gemLogMsg epicstp socket vxDrvrApplic healthChk time vxddldnet
+DIRS = b014Drv ucdl wfire gemLogMsg epicstp socket vxDrvrApplic healthChk time vxddldnet conFlowHook
 
 all install:
 	for x in $(DIRS); \
